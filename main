@@ -1,0 +1,187 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Tap to Sheet Music</title>
+  <script src="https://unpkg.com/vexflow/releases/vexflow-min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 20px; max-width: 800px; margin: auto; }
+    h1 { font-size: 24px; }
+    #tapArea {
+      width: 100%; height: 140px;
+      background: #f0f0f0;
+      border: 2px dashed #ccc;
+      display: flex; align-items: center; justify-content: center;
+      margin: 12px 0;
+      font-size: 24px;
+      user-select: none;
+      cursor: pointer;
+    }
+    button { margin: 6px; padding: 8px 14px; font-size: 16px; }
+    #score { border: 1px solid #ddd; padding: 10px; margin-top: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Tap to Sheet Music</h1>
+  <p>Set a tempo, tap along to a rhythm, then generate sheet music!</p>
+
+  <label>BPM:
+    <input id="bpm" type="number" value="100" min="20" max="300">
+  </label>
+  <button id="clear">Clear</button>
+  <button id="finish">Finish & Render</button>
+  <button id="play">Play Back</button>
+
+  <div id="tapArea">Tap here to record your rhythm</div>
+
+  <div id="score"></div>
+
+<script>
+const taps = [];
+const tapArea = document.getElementById('tapArea');
+const bpmInput = document.getElementById('bpm');
+const scoreDiv = document.getElementById('score');
+const clearBtn = document.getElementById('clear');
+const finishBtn = document.getElementById('finish');
+const playBtn = document.getElementById('play');
+
+function nowMs() { return performance.now(); }
+
+tapArea.addEventListener('mousedown', recordTap);
+tapArea.addEventListener('touchstart', (e)=>{ e.preventDefault(); recordTap(); }, {passive:false});
+
+function recordTap() {
+  taps.push(nowMs());
+  tapArea.style.background = '#cfc';
+  setTimeout(() => tapArea.style.background = '#f0f0f0', 100);
+}
+
+clearBtn.addEventListener('click', () => {
+  taps.length = 0;
+  scoreDiv.innerHTML = '';
+});
+
+finishBtn.addEventListener('click', () => {
+  if (taps.length < 2) { alert('Tap at least twice!'); return; }
+  const bpm = Number(bpmInput.value) || 100;
+  const beatMs = 60000 / bpm;
+
+  const intervalsMs = [];
+  for (let i=0;i<taps.length-1;i++) intervalsMs.push(taps[i+1] - taps[i]);
+
+  const intervalsBeats = intervalsMs.map(ms => ms / beatMs);
+
+  const quantized = intervalsBeats.map(q => quantizeBeats(q));
+
+  const notes = buildNotes(quantized, 4);
+  renderVexFlow(notes);
+});
+
+playBtn.addEventListener('click', () => {
+  if (taps.length < 2) return alert("Tap & render first!");
+  playBack();
+});
+
+// --- Quantization ---
+function quantizeBeats(value) {
+  const bases = [4, 2, 1, 0.5, 0.25, 0.125];
+  const candidates = [];
+  for (const b of bases) {
+    candidates.push({beats: b, base: b, dots: 0});
+    candidates.push({beats: b * 1.5, base: b, dots: 1});
+  }
+  let best = candidates[0];
+  let bestDiff = Math.abs(value - best.beats);
+  for (const c of candidates) {
+    const d = Math.abs(value - c.beats);
+    if (d < bestDiff) { bestDiff = d; best = c; }
+  }
+  return best;
+}
+
+function buildNotes(quantizedList, beatsPerBar) {
+  const notes = [];
+  let barRemaining = beatsPerBar;
+  for (const q of quantizedList) {
+    let remaining = q.beats;
+    while (remaining > 0.0001) {
+      if (remaining <= barRemaining + 1e-9) {
+        notes.push({beats: remaining, base: q.base, dots: q.dots});
+        barRemaining -= remaining;
+        remaining = 0;
+        if (barRemaining < 1e-9) barRemaining = beatsPerBar;
+      } else {
+        const fill = barRemaining;
+        const chunk = quantizeBeats(fill);
+        notes.push({beats: chunk.beats, base: chunk.base, dots: chunk.dots});
+        remaining -= chunk.beats;
+        barRemaining = beatsPerBar;
+      }
+    }
+  }
+  return notes;
+}
+
+// --- Rendering ---
+function renderVexFlow(noteObjs) {
+  scoreDiv.innerHTML = '';
+  const VF = Vex.Flow;
+  const renderer = new VF.Renderer(scoreDiv, VF.Renderer.Backends.SVG);
+  renderer.resize(800, 200);
+  const context = renderer.getContext();
+  context.setFont("Arial", 10);
+
+  const stave = new VF.Stave(10, 10, 760);
+  stave.addClef("treble").addTimeSignature("4/4");
+  stave.setContext(context).draw();
+
+  const vfNotes = noteObjs.map(n => {
+    const dur = durationStringFromBase(n.base);
+    const note = new VF.StaveNote({ clef: "treble", keys: ["c/4"], duration: dur });
+    for (let i=0;i<n.dots;i++) note.addDotToAll();
+    return note;
+  });
+
+  const voice = new VF.Voice({ num_beats: 4, beat_value: 4 });
+  voice.addTickables(vfNotes);
+  new VF.Formatter().joinVoices([voice]).format([voice], 700);
+  voice.draw(context, stave);
+}
+
+function durationStringFromBase(b) {
+  if (Math.abs(b - 4) < 1e-9) return "w";
+  if (Math.abs(b - 2) < 1e-9) return "h";
+  if (Math.abs(b - 1) < 1e-9) return "q";
+  if (Math.abs(b - 0.5) < 1e-9) return "8";
+  if (Math.abs(b - 0.25) < 1e-9) return "16";
+  if (Math.abs(b - 0.125) < 1e-9) return "32";
+  return "q";
+}
+
+// --- Playback ---
+function playBack() {
+  const bpm = Number(bpmInput.value) || 100;
+  const beatMs = 60000 / bpm;
+  let t = 0;
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  taps.slice(1).forEach((tap, i) => {
+    const interval = taps[i+1] - taps[i];
+    setTimeout(()=> playClick(audioCtx), t);
+    t += interval;
+  });
+}
+
+function playClick(audioCtx) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = "square";
+  osc.frequency.value = 880;
+  gain.gain.value = 0.1;
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.05);
+}
+</script>
+</body>
+</html>
